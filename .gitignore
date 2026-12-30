@@ -1,0 +1,8 @@
+/build/
+*.log
+*.pdb
+*.obj
+*.o
+*.exe
+*.asi
+!dist/ScooterUnlimited.asi
