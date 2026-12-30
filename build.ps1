@@ -13,8 +13,31 @@ try {
     if ($LASTEXITCODE) { throw 'Plugin compilation failed.' }
     & $compiler @flags '../tests.c' '-o' 'tests.exe'
     if ($LASTEXITCODE) { throw 'Test compilation failed.' }
-    & (Join-Path $build 'tests.exe')
-    if ($LASTEXITCODE) { throw 'Plugin tests failed.' }
+    # Link an inert data export. No DLL entry point, runtime or FasterMP code.
+    $linker = Join-Path (Split-Path -Parent $compiler) 'ld.lld.exe'
+    & $compiler '-c' '../tests/module_marker.c' '-o' 'marker.obj'
+    if ($LASTEXITCODE) { throw 'Marker compilation failed.' }
+    & $linker '-flavor' 'link' '/dll' '/noentry' '/nodefaultlib' '/out:marker.dll' 'marker.obj'
+    if ($LASTEXITCODE) { throw 'Marker link failed.' }
+    $suite = Join-Path $build ([guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $suite | Out-Null
+    $files = @('ScooterUnlimited.asi', 'sixm.dll', 'sixm_host.dll')
+    Push-Location $suite
+    try {
+        Copy-Item -LiteralPath '..\ScooterUnlimited.asi' -Destination $files[0]
+        foreach ($name in $files[1..2]) {
+            Copy-Item -LiteralPath '..\marker.dll' -Destination $name
+        }
+        & (Join-Path $build 'tests.exe')
+        if ($LASTEXITCODE) { throw 'Plugin tests failed.' }
+    } finally {
+        Pop-Location
+        foreach ($name in $files) {
+            $path = Join-Path $suite $name
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+        }
+        [System.IO.Directory]::Delete($suite, $false)
+    }
     Get-FileHash -LiteralPath '.\ScooterUnlimited.asi' -Algorithm SHA256
 } finally {
     $env:TMP = $oldTmp

@@ -1,5 +1,26 @@
 # ScooterUnlimited
 
+> [!IMPORTANT]
+> **Experimental branch for offline compatibility tests.** The 0.4.0 plugin remains single-player only. This branch changes the test suite and build instructions. It leaves the plugin source and distributed ASI unchanged.
+
+## FasterMP compatibility check
+
+Run `.\build.ps1` from this checkout using the [build instructions](#build-from-source) below. The LLVM-MinGW distribution must include `ld.lld.exe` beside `clang.exe`. No game installation, multiplayer client, server or save file is required.
+
+The test host runs the compiled ASI against synthetic story data. It uses two temporary, data-only DLLs in a fresh build directory to represent the [module names documented by FasterMP](https://docs.sixm.cc/players/getting-started). Neither file contains FasterMP code. The script removes both files after the test. Do not install anything from the test directory into the game.
+
+| Test condition | Observed behavior on Windows x64 |
+| --- | --- |
+| Both files on disk, neither loaded | Normal offline control passes. |
+| A module is present before plugin initialization | VISE receives `VISE_ERR_NOT_SUPPORTED`. No callbacks are registered. |
+| A module appears after initialization but before F10 | F10 leaves the plugin inactive. |
+| A module appears during an active session | The next scheduled check stops the session. The synthetic data remains unchanged. |
+| The simulated modules unload | Automatic refills stay off until explicitly requested. |
+
+Each presence test runs with the client marker alone, the host marker alone and both together. A passing result confirms that the plugin stays inactive when it detects FasterMP. It does not determine who manages service credits on a live server, or whether a server permits client-side plugins.
+
+## Offline plugin
+
 ScooterUnlimited is a VISE plugin that automatically refills Scooter Bros service credits in **GTA VI offline story mode**. Press **F10** on a vehicle's service page to start or stop refills. The plugin starts disabled each time you launch the game.
 
 **[Download ScooterUnlimited.asi](https://github.com/Hylieno/ScooterUnlimited/raw/HEAD/dist/ScooterUnlimited.asi)** · [Build from source](#build-from-source) · [Troubleshooting](#troubleshooting)

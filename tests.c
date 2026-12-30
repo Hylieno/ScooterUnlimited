@@ -4,6 +4,7 @@
 static byte_t *img, *heap;
 static size_t bytes=8192;
 static int logged, registered, key_ok=1;
+static int image_requests, activations, context_stops;
 static vise_tick_fn run;
 static vise_key_fn press;
 static void VISE_CALL message(void *c,vise_log_level_t level,vise_str_view_t s){
@@ -11,10 +12,17 @@ static void VISE_CALL message(void *c,vise_log_level_t level,vise_str_view_t s){
     const char prefix[] = "[ScooterUnlimited] ";
     assert(s.len<300 && s.len >= sizeof(prefix)-1);
     assert(!memcmp(s.data, prefix, sizeof(prefix)-1));
+    const char *body = s.data + sizeof(prefix)-1;
+    size_t remaining = s.len - (sizeof(prefix)-1);
+    static const char active[] = "Actif.";
+    static const char stopped[] = "Arret. Contexte de partie modifie.";
+    if(remaining >= sizeof(active)-1 && !memcmp(body,active,sizeof(active)-1)) activations++;
+    if(remaining >= sizeof(stopped)-1 && !memcmp(body,stopped,sizeof(stopped)-1)) context_stops++;
     printf("%.*s\n",(int)s.len,s.data);logged++;
 }
 static vise_status_t VISE_CALL image(void *c,vise_target_image_info_v1 *out){
     (void)c;
+    image_requests++;
     *out=(vise_target_image_info_v1){sizeof(*out),BUILD_STAMP,(uintptr_t)img,BUILD_SIZE,view("1.0.2.1")};
     return VISE_OK;
 }
@@ -69,6 +77,75 @@ static void assert_only(size_t off){
 }
 static void reject_now(void){
     snapshot();toggle();advance(4);assert(!session.active);assert_only(0);
+}
+
+// Only use the locally built, entry-point-free markers in the isolated suite.
+static HMODULE markers[2];
+static void load_markers(unsigned mask){
+    static const wchar_t *paths[] = {L".\\sixm.dll", L".\\sixm_host.dll"};
+    assert(!online_module());
+    for(unsigned i=0;i<2;i++){
+        if(!(mask & (1u<<i))) continue;
+        wchar_t path[32768];
+        DWORD len=GetFullPathNameW(paths[i],32768,path,NULL);
+        assert(len && len<32768);
+        markers[i]=LoadLibraryExW(path,NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        assert(markers[i] && GetProcAddress(markers[i],"ScooterUnlimitedTestMarker"));
+    }
+    assert(online_module());
+}
+static void release_markers(void){
+    for(unsigned i=0;i<2;i++){
+        if(markers[i]) assert(FreeLibrary(markers[i]));
+        markers[i]=NULL;
+    }
+    assert(!online_module());
+}
+static void test_presence(vise_host_api_v1 *host, vise_plugin_entry_fn init,
+                          vise_plugin_shutdown_fn stop, unsigned mask){
+    vise_plugin_info_v1 info={0};
+    populate(3);
+    snapshot();
+    int before=image_requests, started=activations;
+
+    // FasterMP present at initialization. No callbacks should be registered.
+    load_markers(mask);
+    assert(init(host,&info)==VISE_ERR_NOT_SUPPORTED);
+    assert(registered==0 && image_requests==before);
+    assert_only(0);
+    release_markers();
+
+    // VISE initialized first. F10 must leave the mock story untouched.
+    assert(init(host,&info)==VISE_OK && registered==2);
+    load_markers(mask);
+    toggle();
+    assert(activations==started && image_requests==before);
+    assert_only(0);
+    release_markers();
+    stop(host);
+    assert(registered==0);
+
+    // The plugin was already active when the modules appeared.
+    assert(init(host,&info)==VISE_OK && registered==2);
+    toggle();
+    assert(activations==started+1);
+    assert_only(0);
+    int stopped=context_stops;
+    before=image_requests;
+    load_markers(mask);
+    Sleep(INTERVAL_MS+25);
+    run(NULL,0);
+    assert(context_stops==stopped+1 && image_requests==before);
+    assert_only(0);
+    release_markers();
+    // No automatic restart after the simulated modules leave.
+    for(int i=0;i<3;i++){Sleep(INTERVAL_MS+25);run(NULL,0);}
+    assert(activations==started+1 && image_requests==before);
+    assert_only(0);
+    stop(host);
+    assert(registered==0);
+    printf("PASS: %s | init refused, F10 ignored, active session stopped, no auto-resume\n",
+           mask==1 ? "sixm.dll" : mask==2 ? "sixm_host.dll" : "both markers");
 }
 int main(void){
     assert(!online_module());
@@ -142,6 +219,8 @@ int main(void){
     assert(dll && GetProcAddress(dll,"vise_plugin_init") && GetProcAddress(dll,"vise_plugin_shutdown"));
     vise_plugin_entry_fn init=(vise_plugin_entry_fn)GetProcAddress(dll,"vise_plugin_init");
     vise_plugin_shutdown_fn stop=(vise_plugin_shutdown_fn)GetProcAddress(dll,"vise_plugin_shutdown");
+    for(unsigned mask=1;mask<=3;mask++) test_presence(&h,init,stop,mask);
+    // Positive control: both files remain on disk, neither is loaded.
     assert(init(&h,&info)==VISE_OK && registered==2);
     assert(info.name.len == strlen("ScooterUnlimited"));
     assert(!memcmp(info.name.data, "ScooterUnlimited", info.name.len));
