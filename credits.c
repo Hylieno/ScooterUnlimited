@@ -1,4 +1,4 @@
-// ScooterUnlimited. VISE 1.2.1. Offline story mode only.
+// ScooterUnlimited. VISE 1.2.1. Experimental FasterMP client build.
 // ScooterBros layout based on ACDevkit/Kerosene's scooter_focus.h and
 // vpreview.cpp. See LICENSE-Kerosene.txt and LICENSE-VISE.txt.
 #define WIN32_LEAN_AND_MEAN
@@ -10,6 +10,7 @@
 #include "vise.h"
 
 #define PLUGIN_NAME "ScooterUnlimited"
+#define PLUGIN_VERSION "0.5.0-fastermp.1"
 #define APP 0xbb08193cu
 #define PHONE 0xc44a10d7u
 #define LIST 0xb05c3242u
@@ -54,8 +55,10 @@ static int valid_story(Story h) {
            !(h.len & 3) && h.start <= UINTPTR_MAX-h.len;
 }
 static int same(Story a, Story b) {return a.start == b.start && a.len == b.len;}
-static int online_module(void) {
-    return GetModuleHandleW(L"sixm.dll") != NULL || GetModuleHandleW(L"sixm_host.dll") != NULL;
+// DLL presence identifies the local runtime, not a server connection.
+static unsigned runtime_modules(void) {
+    return (GetModuleHandleW(L"sixm.dll") ? 1u : 0u) |
+           (GetModuleHandleW(L"sixm_host.dll") ? 2u : 0u);
 }
 static int matched(const vise_target_image_info_v1 *t) {
     return t->base_address && t->base_address <= UINTPTR_MAX-BUILD_SIZE &&
@@ -70,7 +73,7 @@ static int read_local(uintptr_t p, void *out, size_t bytes) {
 static int story_info(Story *out) {
     vise_target_image_info_v1 t = {0};
     t.size = sizeof t;
-    if (online_module() || api->target_image(api->ctx,&t)!=VISE_OK || !matched(&t)) return 0;
+    if (api->target_image(api->ctx,&t)!=VISE_OK || !matched(&t)) return 0;
     if (!read_local(t.base_address+BASE_RVA,&out->start,8) ||
         !read_local(t.base_address+SIZE_RVA,&out->len,8) || !valid_story(*out)) return 0;
     uintptr_t p = out->start;
@@ -130,7 +133,7 @@ typedef struct {
     Story heap;
     State current;
     ULONGLONG next, since;
-    unsigned active, stable, retries, refunds;
+    unsigned active, stable, retries, refunds, modules;
 } Session;
 static Session session;
 static int type_is(uintptr_t p,Type type) {
@@ -174,14 +177,14 @@ static int equal_state(State a, State b){
 }
 static void stop_session(const char *why){
     session=(Session){0};
-    if(online_module())report(why);else notice(why);
+    notice(why);
 }
 static void refused(Result r){
     char msg[140];
     snprintf(msg,sizeof msg,"Inactif. Controle refuse (%s).",reasons[r]);
     stop_session(msg);
 }
-static void begin(ULONGLONG now){
+static void begin(ULONGLONG now,unsigned modules){
     Story h={0},after={0}; Focus f={0};
     if(!story_info(&h)){stop_session("Inactif. Version ou mode incompatible.");return;}
     byte_t *m=malloc(h.len);
@@ -202,9 +205,14 @@ static void begin(ULONGLONG now){
        ptrval(c+0x180)!=h.start+f.phone || word(u+16)!=f.page){
         stop_session("Inactif. Menu modifie pendant la verification.");return;
     }
-    session=(Session){.heap=h,.current=s,.next=now+INTERVAL_MS,.since=now,.active=1};
+    if(runtime_modules()!=modules){
+        stop_session("Inactif. Chargement en cours. Reessaie avec F10.");return;
+    }
+    session=(Session){.heap=h,.current=s,.next=now+INTERVAL_MS,.since=now,
+                      .active=1,.modules=modules};
     char msg[125];
-    snprintf(msg,sizeof msg,"Actif. Credits utilises : %u. F10 pour arreter.",s.used);
+    snprintf(msg,sizeof msg,"Actif. %sCredits utilises : %u. F10 pour arreter.",
+             modules ? "FasterMP (local). " : "",s.used);
     notice(msg);
 }
 
@@ -232,7 +240,8 @@ static int refund(Story h,State s){
     // before a single conditional, aligned 32-bit update.
     Story check={0};State pre,post;
     if(!s.used||s.used!=s.saved||!story_info(&check)||!same(h,check)||
-       inspect(h,s.object,&pre)!=OK || !equal_state(s,pre) || online_module())return 0;
+       inspect(h,s.object,&pre)!=OK || !equal_state(s,pre) ||
+       runtime_modules()!=session.modules)return 0;
     volatile LONG *counter=(volatile LONG *)(s.object+SPENT);
     if(InterlockedCompareExchange(counter,0,(LONG)s.used)!=(LONG)s.used)return 0;
     s.used=0;
@@ -242,7 +251,7 @@ static int refund(Story h,State s){
 static void update(ULONGLONG now){
     Story h={0};State s;
     session.next=now+INTERVAL_MS;
-    if(!story_info(&h)||!same(h,session.heap)){
+    if(runtime_modules()!=session.modules||!story_info(&h)||!same(h,session.heap)){
         stop_session("Arret. Contexte de partie modifie.");return;
     }
     State old=session.current;
@@ -277,7 +286,8 @@ static void update(ULONGLONG now){
 }
 static void VISE_CALL key(void *u,uint32_t vk,int32_t down,uint32_t mods){
     (void)u;
-    if(vk==VK_F10 && down && !mods)InterlockedExchange(&pending,1);
+    // Zero means no keypress. Bind each request to the runtime at key-down.
+    if(vk==VK_F10 && down && !mods)InterlockedExchange(&pending,(LONG)runtime_modules()+1);
 }
 static void VISE_CALL tick(void *u,double dt){
     (void)u;(void)dt;
@@ -286,7 +296,8 @@ static void VISE_CALL tick(void *u,double dt){
     ULONGLONG now=GetTickCount64();
     if(toggle){
         if(session.active)stop_session("Recharge automatique desactivee.");
-        else if(!online_module())begin(now);
+        else if((unsigned)(toggle-1)==runtime_modules())begin(now,(unsigned)(toggle-1));
+        else notice("Inactif. Chargement en cours. Reessaie avec F10.");
     }else if(now>=session.next)update(now);
 }
 VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host,vise_plugin_info_v1 *info){
@@ -294,15 +305,14 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host,vise_plugin_info_v1 *info){
     if(!info||!host->register_tick||!host->register_key||!host->unregister_tick||
        !host->unregister_key||!host->log||!host->target_image)return VISE_ERR_INVALID_ARG;
     if(api)return VISE_ERR_ALREADY_REGISTERED;
-    if(online_module())return VISE_ERR_NOT_SUPPORTED;
     *info=(vise_plugin_info_v1){sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,
-        view(PLUGIN_NAME),view("0.4.0"),view("Codex")};
+        view(PLUGIN_NAME),view(PLUGIN_VERSION),view("Codex")};
     api=host;
     vise_status_t rc=host->register_tick(host->ctx,tick,NULL,&ticks);
     if(rc!=VISE_OK){api=NULL;return rc;}
     rc=host->register_key(host->ctx,key,NULL,&keys);
     if(rc!=VISE_OK){host->unregister_tick(host->ctx,ticks);api=NULL;return rc;}
-    report("0.4.0 offline. Desactive au demarrage. F10 depuis Scooter Bros.");
+    report(PLUGIN_VERSION " client experimental. Desactive au demarrage. F10 depuis Scooter Bros.");
     return VISE_OK;
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1 *host){

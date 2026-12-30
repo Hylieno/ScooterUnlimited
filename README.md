@@ -1,49 +1,30 @@
-# ScooterUnlimited
+# ScooterUnlimited · FasterMP client experiment
 
-> [!IMPORTANT]
-> **Experimental branch for offline compatibility tests.** The 0.4.0 plugin remains single-player only. This branch changes the test suite and build instructions. It leaves the plugin source and distributed ASI unchanged.
+**[Download ScooterUnlimited.asi for this branch](https://github.com/Hylieno/ScooterUnlimited/raw/refs/heads/experimental/fastermp-client/dist/ScooterUnlimited.asi)** · [Build from source](#build-from-source) · [Stable single-player build](https://github.com/Hylieno/ScooterUnlimited/tree/main)
 
-## FasterMP compatibility check
+Version **0.5.0-fastermp.1** allows manual activation of local Scooter Bros refills with FasterMP loaded. It starts disabled. The plugin uses VISE on the player's PC and requires no server component. It only works if the game still provides the supported local Scooter Bros service and credit counter. It cannot grant a subscription or change a server-managed balance.
 
-Run `.\build.ps1` from this checkout using the [build instructions](#build-from-source) below. The LLVM-MinGW distribution must include `ld.lld.exe` beside `clang.exe`. No game installation, multiplayer client, server or save file is required.
-
-The test host runs the compiled ASI against synthetic story data. It uses two temporary, data-only DLLs in a fresh build directory to represent the [module names documented by FasterMP](https://docs.sixm.cc/players/getting-started). Neither file contains FasterMP code. The script removes both files after the test. Do not install anything from the test directory into the game.
-
-| Test condition | Observed behavior on Windows x64 |
-| --- | --- |
-| Both files on disk, neither loaded | Normal offline control passes. |
-| A module is present before plugin initialization | VISE receives `VISE_ERR_NOT_SUPPORTED`. No callbacks are registered. |
-| A module appears after initialization but before F10 | F10 leaves the plugin inactive. |
-| A module appears during an active session | The next scheduled check stops the session. The synthetic data remains unchanged. |
-| The simulated modules unload | Automatic refills stay off until explicitly requested. |
-
-Each presence test runs with the client marker alone, the host marker alone and both together. A passing result confirms that the plugin stays inactive when it detects FasterMP. It does not determine who manages service credits on a live server, or whether a server permits client-side plugins.
-
-## Offline plugin
-
-ScooterUnlimited is a VISE plugin that automatically refills Scooter Bros service credits in **GTA VI offline story mode**. Press **F10** on a vehicle's service page to start or stop refills. The plugin starts disabled each time you launch the game.
-
-**[Download ScooterUnlimited.asi](https://github.com/Hylieno/ScooterUnlimited/raw/HEAD/dist/ScooterUnlimited.asi)** · [Build from source](#build-from-source) · [Troubleshooting](#troubleshooting)
+> [!WARNING]
+> Live multiplayer behavior is unverified. Test only where client mods are allowed. Back up your save first. The game can save changes made during play. Turning off refills does not undo earlier refills.
 
 ## Compatibility
 
-Version **0.4.0** targets Windows x64, game build **1.0.2.1** and [VISE 1.2.1](https://github.com/letilav0/VISE). You need an active Scooter Bros service plan. The plugin resets the number of credits used and leaves your plan and its daily limit unchanged.
-
-> [!WARNING]
-> Use only in offline story mode. Back up your saves before installing. The game can save changes made during play. Turning off refills does not undo earlier refills.
+This build targets Windows x64, game build **1.0.2.1** and [VISE 1.2.1](https://github.com/letilav0/VISE). You need an active Scooter Bros service plan. The plugin resets the local count of credits used and leaves the plan and its daily limit unchanged.
 
 ## Installation
 
 1. Close the game and make sure VISE is installed.
 2. If you used a previous build, move `ScooterProbe.asi` out of the `plugins` folder. Keep only one copy of the plugin installed.
 3. Copy [ScooterUnlimited.asi](dist/ScooterUnlimited.asi) into the `plugins` folder next to your VISE installation. For Vodka Continued, the usual folder is `%LOCALAPPDATA%\vodka-continued\plugins`.
-4. Launch the game in offline story mode. Look for `[ScooterUnlimited]` in `vise.log` to confirm that the plugin loaded.
+4. Launch the game and look for `[ScooterUnlimited] 0.5.0-fastermp.1` in `vise.log`. Wait until the session has finished loading before pressing F10.
 
 ## Using the plugin
 
 Open **Scooter Bros** on the in-game phone, select a vehicle and open its service page. Press **F10** once without any modifiers. After the first refill, close and reopen Scooter Bros to refresh the balance. Press **F10** again to stop automatic refills.
 
-The in-game messages are in French. Here are the main ones.
+When either FasterMP DLL is loaded, the activation message includes `FasterMP (local)`. This indicates module presence only. A change in the set of loaded modules stops refills and requires a fresh F10. A server switch can leave both modules loaded, so turn off refills before switching servers and reactivate after loading.
+
+The in-game messages are in French.
 
 | Message | Meaning |
 | --- | --- |
@@ -74,9 +55,11 @@ Alternatively, specify the compiler path directly.
 .\build.ps1 -Clang 'C:\llvm-mingw\bin\clang.exe'
 ```
 
-The script builds `build\ScooterUnlimited.asi`, runs tests on a simulated VISE host and prints the SHA-256 digest. The tests check the plugin name, log prefix, F10 toggle, repeated refills, invalid states and shutdown. They do not launch the game.
+The script requires `ld.lld.exe` beside Clang. It builds `build\ScooterUnlimited.asi`, runs tests on a simulated VISE host and prints the SHA-256 digest. Only install the ASI.
 
-The included [Windows x64 binary](dist/ScooterUnlimited.asi) was built with LLVM-MinGW 20261215. Its SHA-256 digest is `318d8cdb5722ff4ddeaaa17b89ed16190b950f8e7e55ba6428427445fd9dae49`.
+The compiled plugin is tested with synthetic Scooter Bros data and inert, temporary DLLs named `sixm.dll` and `sixm_host.dll`. Tests cover both load orders, each DLL alone and together, F10, repeated refills, invalid data, module changes and shutdown. They do not run the game, FasterMP or a server.
+
+The included [Windows x64 binary](dist/ScooterUnlimited.asi) was built with LLVM-MinGW 20261215. Its SHA-256 digest is `10b1fcd703f04e92af5aa567809d9862285459f272b07e44cb361f3fcec06e8d`.
 
 ## Credits
 

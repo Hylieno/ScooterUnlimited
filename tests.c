@@ -83,72 +83,97 @@ static void reject_now(void){
 static HMODULE markers[2];
 static void load_markers(unsigned mask){
     static const wchar_t *paths[] = {L".\\sixm.dll", L".\\sixm_host.dll"};
-    assert(!online_module());
+    assert((runtime_modules() & ~mask)==0);
     for(unsigned i=0;i<2;i++){
-        if(!(mask & (1u<<i))) continue;
+        if(!(mask & (1u<<i)) || markers[i]) continue;
         wchar_t path[32768];
         DWORD len=GetFullPathNameW(paths[i],32768,path,NULL);
         assert(len && len<32768);
         markers[i]=LoadLibraryExW(path,NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
         assert(markers[i] && GetProcAddress(markers[i],"ScooterUnlimitedTestMarker"));
     }
-    assert(online_module());
+    assert(runtime_modules()==mask);
 }
 static void release_markers(void){
     for(unsigned i=0;i<2;i++){
         if(markers[i]) assert(FreeLibrary(markers[i]));
         markers[i]=NULL;
     }
-    assert(!online_module());
+    assert(!runtime_modules());
+}
+static void scheduled_ticks(unsigned count){
+    for(unsigned i=0;i<count;i++){Sleep(INTERVAL_MS+25);run(NULL,0);}
 }
 static void test_presence(vise_host_api_v1 *host, vise_plugin_entry_fn init,
                           vise_plugin_shutdown_fn stop, unsigned mask){
     vise_plugin_info_v1 info={0};
-    populate(3);
-    snapshot();
+    populate(3);snapshot();
     int before=image_requests, started=activations;
 
-    // FasterMP present at initialization. No callbacks should be registered.
+    // Modules first: opt-in only, repeated refills, F10 off.
     load_markers(mask);
-    assert(init(host,&info)==VISE_ERR_NOT_SUPPORTED);
-    assert(registered==0 && image_requests==before);
-    assert_only(0);
-    release_markers();
-
-    // VISE initialized first. F10 must leave the mock story untouched.
     assert(init(host,&info)==VISE_OK && registered==2);
-    load_markers(mask);
-    toggle();
-    assert(activations==started && image_requests==before);
+    assert(info.version.len==strlen(PLUGIN_VERSION));
+    assert(!memcmp(info.version.data,PLUGIN_VERSION,info.version.len));
+    run(NULL,0);
+    assert(image_requests==before && activations==started);
     assert_only(0);
-    release_markers();
-    stop(host);
-    assert(registered==0);
-
-    // The plugin was already active when the modules appeared.
-    assert(init(host,&info)==VISE_OK && registered==2);
     toggle();
     assert(activations==started+1);
-    assert_only(0);
+    scheduled_ticks(1);assert_only(0);
+    scheduled_ticks(1);assert_only(LIVE+SPENT);
+    pair(LIVE,MIRROR,1);snapshot();
+    scheduled_ticks(3);assert_only(LIVE+SPENT);
+    toggle();
+    pair(LIVE,MIRROR,2);snapshot();
+    scheduled_ticks(3);assert_only(0);
+    stop(host);assert(!registered);
+    release_markers();
+
+    // VISE first: discard an F10 queued in a different module context.
+    assert(init(host,&info)==VISE_OK && registered==2);
+    press(NULL,VK_F10,1,0);
+    load_markers(mask);
+    run(NULL,0);
+    assert(activations==started+1);assert_only(0);
+    put32(MIRROR+16,4);snapshot();
+    toggle();assert(activations==started+1);assert_only(0);
+    populate(2);snapshot();
+    toggle();assert(activations==started+2);
+    scheduled_ticks(2);assert_only(LIVE+SPENT);
+
+    // Unload just before a refill. A fresh F10 is required in either direction.
+    pair(LIVE,MIRROR,3);snapshot();
+    scheduled_ticks(2);assert_only(0);
     int stopped=context_stops;
     before=image_requests;
-    load_markers(mask);
-    Sleep(INTERVAL_MS+25);
-    run(NULL,0);
+    release_markers();
+    scheduled_ticks(3);
     assert(context_stops==stopped+1 && image_requests==before);
     assert_only(0);
-    release_markers();
-    // No automatic restart after the simulated modules leave.
-    for(int i=0;i<3;i++){Sleep(INTERVAL_MS+25);run(NULL,0);}
-    assert(activations==started+1 && image_requests==before);
+    toggle();assert(activations==started+3);
+    scheduled_ticks(1);
+    before=image_requests;
+    load_markers(mask);
+    scheduled_ticks(3);
+    assert(context_stops==stopped+2 && image_requests==before);
     assert_only(0);
-    stop(host);
-    assert(registered==0);
-    printf("PASS: %s | init refused, F10 ignored, active session stopped, no auto-resume\n",
+    toggle();assert(activations==started+4);
+    scheduled_ticks(2);assert_only(LIVE+SPENT);
+    if(mask!=3){
+        pair(LIVE,MIRROR,1);snapshot();
+        scheduled_ticks(2);assert_only(0);
+        load_markers(3);
+        scheduled_ticks(1);
+        assert(context_stops==stopped+3);assert_only(0);
+    }
+    stop(host);assert(!registered);
+    release_markers();
+    printf("PASS: %s | both load orders, local refills, F10, invalid pair, context changes\n",
            mask==1 ? "sixm.dll" : mask==2 ? "sixm_host.dll" : "both markers");
 }
 int main(void){
-    assert(!online_module());
+    assert(!runtime_modules());
     vise_host_api_v1 h={0};
     h.size=sizeof h;h.abi_major=VISE_ABI_MAJOR;h.abi_minor=VISE_ABI_MINOR;
     h.log=message;h.register_tick=addtick;h.register_key=addkey;
@@ -214,6 +239,12 @@ int main(void){
     assert(VirtualProtect(heap,bytes,PAGE_READONLY,&prot));advance(3);
     assert(!session.active);assert_only(0);assert(VirtualProtect(heap,bytes,PAGE_READWRITE,&prot));
     puts("PASS: unstable mirror, stale read, relocation, ambiguous pair and read-only pages");
+    populate(2);toggle();snapshot();
+    load_markers(1);
+    assert(!refund(session.heap,session.current));assert_only(0);
+    update(session.next);assert(!session.active);
+    release_markers();
+    puts("PASS: module change before final counter update");
     vise_plugin_shutdown(&h);assert(registered==0&&logged>0);
     HMODULE dll=LoadLibraryW(L".\\ScooterUnlimited.asi");
     assert(dll && GetProcAddress(dll,"vise_plugin_init") && GetProcAddress(dll,"vise_plugin_shutdown"));
